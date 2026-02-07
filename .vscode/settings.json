@@ -1,0 +1,9 @@
+{
+    "python.analysis.extraPaths": [
+        ".",
+        "./hla" 
+    ],
+    "python.linting.enabled": true,
+    "editor.formatOnSave": true,
+    "editor.defaultFormatter": "ms-python.python"
+}

@@ -1,9 +1,9 @@
 {
   "name": "AD9833_SPI",
   "apiVersion": "1.0.0",
-  "author": "shy coder",
+  "author": "rkprescott44",
   "version": "0.0.1",
-  "description": "",
+  "description": "Decodes AD9833 frequency and phase register writes.",
   "extensions": {
     "AD9833_SPI": {
       "type": "HighLevelAnalyzer",
