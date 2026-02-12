@@ -28,7 +28,7 @@ class Hla(HighLevelAnalyzer):
             'format': 'FREQ{{data.reg}}: LSB:{{data.lsb_val}}Hz / MSB:{{data.msb_val}}Hz'
         },
         'ad9833_phase': {
-            'format': 'SET PHASE{{data.reg}}: {{data.val_rad}} rad'
+            'format': 'SET PHASE{{data.reg}}: {{data.val_deg}}°'
         }
     }
 
@@ -36,6 +36,42 @@ class Hla(HighLevelAnalyzer):
         # We store partial bytes here if the SPI analyzer is set to 8-bit mode
         self.first_byte = None
         self.mclk_hz = self.mclk * 1_000_000
+
+    def decode(self, frame: AnalyzerFrame):
+        """
+        Input AnalyzerFrame from the SPI analyzer and decode into AD9833 register writes.
+        """
+        if frame.type != 'result':
+            return
+
+        # AD9833 is a write-only device, so only MOSI data is relevant
+        val = frame.data.get('mosi')
+
+        if val is not None:
+            # Convert to integer if it's coming in as a byte/list
+            # and print for confirmation
+            if isinstance(val, (bytes, bytearray, list)):
+                val = int.from_bytes(val, byteorder='big')
+
+            print(f"Decoded MOSI: {hex(val)}")
+
+            # Bitmask first two bits to determine register type
+            reg_type = (val >> 14) & 0x03
+
+            # Call function for relevant register type
+            if reg_type == 0:
+                return self.decode_control(val, frame)
+            if reg_type == 1:
+                return self.decode_freq(val, 0, frame)
+            if reg_type == 2:
+                return self.decode_freq(val, 1, frame)
+            if reg_type == 3:
+                return self.decode_phase(val, frame)
+
+        else:
+            val = frame.data.get('miso')
+            if val is not None:
+                print("ERROR: Received MISO data for a write-only device. Ignoring.")
 
     def decode_control(self, val, frame):
         """
@@ -54,16 +90,15 @@ class Hla(HighLevelAnalyzer):
 
         # Waveform Selection (Triangle, Sine, Square)
         opbitw = (val >> 5) & 1     # D5: OPBITW
-        sign_pib = (val >> 1) & 1   # D1: SIGN_PIB
+        mode = (val >> 1) & 1       # D1: MODE
         div2 = (val >> 3) & 1       # D3: DIV2 (only relevant when OPBITW is 1)
 
         if opbitw == 1:
-            # When OPBITW is 1, it's a Triangle wave (if DIV2 is 0)
-            # or a specific DAC output.
-            waveform = "TRIANGLE" if div2 == 0 else "DAC_OUT"
+            # When OPBITW is 1, it's a SQUARE wave
+            waveform = "SQUARE" if div2 == 0 else "SQUARE (Div2)"
         else:
-            # When OPBITW is 0, SIGN_PIB determines Sine vs Square
-            waveform = "SQUARE" if sign_pib == 1 else "SINE"
+            # When OPBITW is 0, MODE determines Sine vs Triangle
+            waveform = "TRIANGLE" if mode == 1 else "SINE"
 
         flags.append(waveform)
 
@@ -87,10 +122,10 @@ class Hla(HighLevelAnalyzer):
             'RESET': "Active" if (val & (1 << 8)) else "Reset",
             'SLEEP1': "MCLK Disabled" if (val & (1 << 7)) else "MCLK Enabled",
             'SLEEP12': "DAC Disabled" if (val & (1 << 6)) else "DAC Enabled",
-            'OPBITW': "Digital" if opbitw else "Analog",
-            'DIV2': "Full" if div2 else "Half",
-            'SIGN_PIB': "MSB/2" if sign_pib else "Sine ROM",
-            'MODE': "Triangle" if (val & (1 << 1)) else "Sinusoidal",
+            'OPBITW': "SQUARE" if opbitw else "",
+            'DIV2': "DIV2" if div2 else "",
+            'MODE': "Triangle" if (mode & ~opbitw) else "Sinusoidal"
+            if (~mode & ~opbitw) else "Error state" if (mode & opbitw) else "",
             'description': f"Control Register: {display_string}"
         })
 
@@ -101,8 +136,16 @@ class Hla(HighLevelAnalyzer):
         CURRENTLY ONLY SUPPORTS 14-BIT MODE
         """
         # Mask 2 MSB address bits to get the 14-bit data
-        raw_data = val & 0x3FFF 
+        raw_data = val & 0x3FFF
         mclk_hz = self.mclk * 1_000_000
+
+        def format_freq(hz):
+            """Helper to scale Hz to kHz or MHz for simple display"""
+            if hz >= 1_000_000:
+                return f"{hz/1_000_000:.2f}M"
+            if hz >= 1_000:
+                return f"{hz/1_000:.1f}k"
+            return f"{hz:.0f}"
 
         # CURRENTLY ONLY SUPPORTS 14-BIT MODE
         # Case 1: This is the LSB (Bits 0-13)
@@ -114,8 +157,8 @@ class Hla(HighLevelAnalyzer):
 
         return AnalyzerFrame('ad9833_freq', frame.start_time, frame.end_time, {
             'reg': reg_num,
-            'lsb_val': round(lsb_freq, 2),
-            'msb_val': round(msb_freq, 2),
+            'lsb_val': format_freq(lsb_freq),
+            'msb_val': format_freq(msb_freq),
             'raw_hex': hex(raw_data),
             'description': f"FREQ{reg_num} update: {lsb_freq}Hz (if LSB) or {msb_freq}Hz (if MSB)"
         })
@@ -141,4 +184,4 @@ class Hla(HighLevelAnalyzer):
             'raw_hex': hex(raw_phase),
             'description': f"Set PHASE{reg_num} to {phase_deg}°"
         })
-    
+            
